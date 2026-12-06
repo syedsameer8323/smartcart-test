@@ -70,7 +70,7 @@ function Shipments({ partners, isSuper }) {
         <input className="ctl" placeholder="Search order no. or name" aria-label="Search shipments" value={q} onChange={(e) => setQ(e.target.value)} />
         <select className="ctl" aria-label="Filter by status" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">All statuses</option>
-          {["awaiting_partner", "assigned", "out_for_delivery", "delivered"].map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
+          {["awaiting_partner", "assigned", "out_for_delivery", "in_transit", "delivered"].map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
         </select>
       </div>
       {res.error ? <EmptyState icon="alert" title="Couldn't load shipments" text={res.error} />
@@ -84,15 +84,16 @@ function Shipments({ partners, isSuper }) {
               <tr key={s.id}>
                 <td><b>{s.order_code}</b><small className="muted block">{s.code} · {s.customer_name}</small></td>
                 <td>{s.seller_name || "—"}</td>
-                <td><StatusBadge status={s.status} />{s.otp_attempts >= 5 && <small className="block danger-text">Code locked</small>}</td>
-                <td>{open && isSuper ? (
+                <td><StatusBadge status={s.status} /><span className={`mode-chip ${s.mode === "courier" ? "courier" : ""}`}>{s.mode === "courier" ? "Courier" : "Local"}{s.distance_km != null ? ` · ${Math.round(s.distance_km)} km` : ""}</span>{s.otp_attempts >= 5 && <small className="block danger-text">Code locked</small>}</td>
+                <td>{s.mode === "courier" ? (s.courier ? <span>{s.courier.name}<small className="muted block">{s.courier.tracking_number}</small></span> : <span className="muted">Waiting for the seller to add courier details</span>) : open && isSuper ? (
                   <select className="ctl" aria-label={`Partner for ${s.order_code}`} value={choice[s.id] ?? s.partner?.id ?? ""} onChange={(e) => setChoice({ ...choice, [s.id]: e.target.value })}>
                     <option value="">Select…</option>
                     {partners.filter((p) => p.is_active && p.is_available).map((p) => <option key={p.id} value={p.id}>{p.name} · {p.active_shipments}</option>)}
                   </select>
                 ) : s.partner?.name || "—"}</td>
                 <td className="right nowrap">
-                  {open && isSuper && <button className="btn btn-primary btn-sm" disabled={busy === s.id || !(choice[s.id] || s.partner?.id)} onClick={() => run(s.id, () => adminApi.assignShipment(s.id, Number(choice[s.id] || s.partner.id)), "Partner assigned")}>{s.partner ? "Reassign" : "Assign"}</button>}
+                  {s.status === "in_transit" && isSuper && <button className="btn btn-primary btn-sm" disabled={busy === s.id} onClick={() => run(s.id, () => adminApi.courierDelivered(s.id), "Marked as delivered")}>Mark delivered</button>}
+                  {open && isSuper && s.mode !== "courier" && <button className="btn btn-primary btn-sm" disabled={busy === s.id || !(choice[s.id] || s.partner?.id)} onClick={() => run(s.id, () => adminApi.assignShipment(s.id, Number(choice[s.id] || s.partner.id)), "Partner assigned")}>{s.partner ? "Reassign" : "Assign"}</button>}
                   {isSuper && ["assigned", "out_for_delivery"].includes(s.status) && <button className="btn btn-outline btn-sm" disabled={busy === s.id} onClick={() => run(s.id, () => adminApi.resetShipmentOtp(s.id), "New delivery code generated")}>Reset code</button>}
                 </td>
               </tr>

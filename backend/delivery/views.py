@@ -24,6 +24,7 @@ from . import services
 from .pincode import check_pincode
 from .permissions import IsApprovedPartner
 from .models import ACTIVE_STATUSES, DeliveryPartner, PartnerApproval, Shipment, ShipmentStatus, VehicleType
+from .geocode import geocode_address
 from .serializers import customer_payload, partner_payload, partner_row, staff_payload
 
 PHONE_RE = re.compile(r"\+?[0-9 ()-]{7,20}")
@@ -189,6 +190,10 @@ class SellerShipmentListView(APIView):
 
     def get(self, request):
         qs = shipment_qs().filter(seller=request.user).live().exclude(status=ShipmentStatus.CANCELLED)
+        # Older parcels have no distance yet: work it out once (a few at a time) so local/courier is known.
+        for old in [s for s in qs[:100] if s.distance_km is None and s.geo_tried_at is None and s.status in (ShipmentStatus.AWAITING_PARTNER, ShipmentStatus.ASSIGNED)][:5]:
+            services.prepare_shipment(old.pk)
+        qs = shipment_qs().filter(seller=request.user).live().exclude(status=ShipmentStatus.CANCELLED)
         return Response({
             "results": [staff_payload(s) for s in qs[:100]],
             "partners": [partner_row(p, p.active_count) for p in partners_with_load().filter(user__is_active=True, is_available=True, approval=PartnerApproval.APPROVED)],
@@ -330,9 +335,87 @@ class AdminAssignView(APIView):
 
     @transaction.atomic
     def post(self, request, pk):
-        s = services.assign_partner(pk, request.data.get("partner_id"))
+        s = services.assign_partner(pk, request.data.get("partner_id"), override=True)  # admins know the ground reality
         log_action(request, "delivery.assigned", s, order=s.order.code, partner=s.partner.user.email)
         return Response(staff_payload(get_object_or_404(shipment_qs(), pk=s.pk)))
+
+
+def _courier_fields(data):
+    return {"courier_name": data.get("courier_name"), "tracking_number": data.get("tracking_number"),
+            "tracking_url": data.get("tracking_url"), "expected_delivery": data.get("expected_delivery")}
+
+
+class SellerCourierView(APIView):
+    """Ship a parcel with a courier (any distance): POST courier_name, tracking_number, [tracking_url], [expected_delivery]."""
+
+    permission_classes = [IsSeller]
+
+    def post(self, request, pk):
+        s = services.ship_via_courier(pk, seller=request.user, **_courier_fields(request.data))
+        return Response(staff_payload(get_object_or_404(shipment_qs(), pk=s.pk)))
+
+
+class SellerCourierDeliveredView(APIView):
+    permission_classes = [IsSeller]
+
+    def post(self, request, pk):
+        s = services.courier_mark_delivered(pk, seller=request.user)
+        return Response(staff_payload(get_object_or_404(shipment_qs(), pk=s.pk)))
+
+
+class AdminCourierView(APIView):
+    permission_classes = [IsSuperAdmin]
+
+    def post(self, request, pk):
+        s = services.ship_via_courier(pk, **_courier_fields(request.data))
+        log_action(request, "delivery.courier", s, order=s.order.code, courier=s.courier_name, tracking=s.tracking_number)
+        return Response(staff_payload(get_object_or_404(shipment_qs(), pk=s.pk)))
+
+
+class AdminCourierDeliveredView(APIView):
+    permission_classes = [IsSuperAdmin]
+
+    def post(self, request, pk):
+        s = services.courier_mark_delivered(pk, by_admin=True)
+        log_action(request, "delivery.courier_delivered", s, order=s.order.code)
+        return Response(staff_payload(get_object_or_404(shipment_qs(), pk=s.pk)))
+
+
+class PartnerAreaView(APIView):
+    """Where the partner works from. PATCH {lat, lng, [label]} or {pincode}, plus optional radius_km (5-60)."""
+
+    permission_classes = [IsDeliveryPartner]
+
+    def patch(self, request):
+        partner = get_object_or_404(DeliveryPartner, user=request.user)
+        d = request.data
+        label = str(d.get("label", "")).strip()[:120]
+        if d.get("lat") is not None and d.get("lng") is not None:
+            try:
+                lat, lng = round(float(d["lat"]), 6), round(float(d["lng"]), 6)
+            except (TypeError, ValueError):
+                raise BusinessError("That location is not valid.")
+        elif d.get("pincode"):
+            found = geocode_address("", d["pincode"])
+            if not found:
+                raise BusinessError("We couldn't find that PIN code on the map. Try \"Use my current location\" instead.")
+            lat, lng = found
+            label = label or f"PIN {str(d['pincode']).strip()}"
+        else:
+            raise BusinessError("Share your location or enter a PIN code.")
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            raise BusinessError("That location is out of range.")
+        if "radius_km" in d:
+            try:
+                radius = int(d["radius_km"])
+            except (TypeError, ValueError):
+                raise BusinessError("Choose how far you are willing to travel.")
+            if not 5 <= radius <= 60:
+                raise BusinessError("Your working distance must be between 5 and 60 km.")
+            partner.radius_km = radius
+        partner.base_lat, partner.base_lng, partner.base_label = lat, lng, label
+        partner.save(update_fields=["base_lat", "base_lng", "base_label", "radius_km"])
+        return Response(partner_row(partner))
 
 
 class AdminResetOtpView(APIView):

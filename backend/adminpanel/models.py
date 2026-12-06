@@ -32,6 +32,8 @@ class PlatformSetting(models.Model):
     return_window_days = models.PositiveSmallIntegerField(default=7)
     # Paid to the delivery partner for each parcel they deliver.
     delivery_partner_fee = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("40.00"))
+    # Parcels going further than this (pickup to drop) are shipped by courier instead of a local rider.
+    local_delivery_km = models.PositiveSmallIntegerField(default=40)
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     updated_at = models.DateTimeField(auto_now=True)
 

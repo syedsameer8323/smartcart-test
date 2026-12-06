@@ -5,6 +5,8 @@ from datetime import timedelta
 from django.conf import settings
 from django.db import transaction
 from django.db.models import F
+from decimal import Decimal
+
 from django.utils import timezone
 
 from shop.models import Order, OrderItem, SellerNotification
@@ -14,10 +16,12 @@ from shop.status import move_items
 from users.models import SellerProfile
 
 from .geo import estimate_eta, haversine_km
-from .models import ACTIVE_STATUSES, DeliveryPartner, LocationPing, Shipment, ShipmentStatus
+from .geocode import geocode_address
+from .models import ACTIVE_STATUSES, DeliveryPartner, LocationPing, Shipment, ShipmentMode, ShipmentStatus
 
 OTP_MAX_ATTEMPTS = getattr(settings, "DELIVERY_OTP_MAX_ATTEMPTS", 5)
 MIN_PING_GAP = timedelta(seconds=2)
+GEO_RETRY = timedelta(minutes=10)
 
 
 def new_otp():
@@ -53,6 +57,7 @@ def ensure_shipment(order, seller, items):
             dest_lng=order.longitude,
             delivery_otp=new_otp(),
         )
+        transaction.on_commit(lambda pk=shipment.pk: prepare_shipment(pk))
     shipment.items.add(*items)
     return shipment
 
@@ -66,7 +71,7 @@ def _live_items(shipment):
 
 
 @transaction.atomic
-def assign_partner(shipment_id, partner_id, *, seller=None):
+def assign_partner(shipment_id, partner_id, *, seller=None, override=False):
     """Assign (or reassign, before departure) a partner. `seller` limits the shipment to that seller's own."""
     qs = Shipment.objects.select_for_update()
     if seller is not None:
@@ -76,6 +81,10 @@ def assign_partner(shipment_id, partner_id, *, seller=None):
         raise BusinessError("Shipment not found.")
     if shipment.status not in (ShipmentStatus.AWAITING_PARTNER, ShipmentStatus.ASSIGNED):
         raise BusinessError("This shipment has already left; it can no longer be reassigned.")
+    prepare_shipment(shipment.pk)
+    shipment.refresh_from_db()
+    if shipment.mode == ShipmentMode.COURIER:
+        raise BusinessError(f"This parcel is going about {shipment.distance_km or '?'} km, too far for a local rider. Ship it with a courier instead.")
     partner = DeliveryPartner.objects.select_related("user").filter(pk=partner_id).first()
     if partner is None or not partner.user.is_active:
         raise BusinessError("Choose an active delivery partner.")
@@ -83,6 +92,12 @@ def assign_partner(shipment_id, partner_id, *, seller=None):
         raise BusinessError(f"{partner.user.name} has not been approved as a delivery partner yet.")
     if not partner.is_available:
         raise BusinessError(f"{partner.user.name} is off duty right now.")
+    if not override and shipment.pickup_lat is not None:
+        if partner.base_lat is None:
+            raise BusinessError(f"{partner.user.name} has not set a working area yet, so we can't tell if the pickup is nearby.")
+        km = partner_km(partner, shipment)
+        if km is not None and km > partner.radius_km:
+            raise BusinessError(f"{partner.user.name} works within {partner.radius_km} km of {partner.base_label or 'their base'}, but this pickup is {km:.0f} km away.")
     if not _live_items(shipment):
         shipment.status = ShipmentStatus.CANCELLED
         shipment.save(update_fields=["status", "updated_at"])
@@ -229,3 +244,140 @@ def reset_otp(shipment_id):
     shipment.otp_attempts = 0
     shipment.save(update_fields=["delivery_otp", "otp_attempts", "updated_at"])
     return shipment
+
+
+# ------------------------------------------------------------------ distance, zones and courier shipping
+
+
+def prepare_shipment(shipment_id, *, force=False):
+    """Fill in missing map coordinates from the addresses (free geocoder), then work out the distance.
+
+    A parcel going further than the "local delivery distance" setting becomes a courier shipment: our riders only
+    do local trips, so nobody is ever asked to drive to another state. Safe to call repeatedly; never raises.
+    """
+    try:
+        s = Shipment.objects.select_related("order").filter(pk=shipment_id).first()
+        if s is None:
+            return None
+        now = timezone.now()
+        changed = []
+        if (s.dest_lat is None or s.pickup_lat is None) and (force or s.geo_tried_at is None or now - s.geo_tried_at > GEO_RETRY):
+            s.geo_tried_at = now
+            changed.append("geo_tried_at")
+            if s.dest_lat is None:
+                found = geocode_address(s.dest_address, s.order.postal_code)
+                if found:
+                    s.dest_lat, s.dest_lng, s.dest_source = found[0], found[1], "geocoded"
+                    changed += ["dest_lat", "dest_lng", "dest_source"]
+            if s.pickup_lat is None and s.pickup_address:
+                found = geocode_address(s.pickup_address, "")
+                if found:
+                    s.pickup_lat, s.pickup_lng, s.pickup_source = found[0], found[1], "geocoded"
+                    changed += ["pickup_lat", "pickup_lng", "pickup_source"]
+        if None not in (s.dest_lat, s.pickup_lat):
+            km = Decimal(str(haversine_km(float(s.pickup_lat), float(s.pickup_lng), float(s.dest_lat), float(s.dest_lng)))).quantize(Decimal("0.1"))
+            if km != s.distance_km:
+                s.distance_km = km
+                changed.append("distance_km")
+            from adminpanel.models import PlatformSetting
+            if s.mode == ShipmentMode.LOCAL and s.status in (ShipmentStatus.AWAITING_PARTNER, ShipmentStatus.ASSIGNED) and km > PlatformSetting.load().local_delivery_km:
+                s.mode = ShipmentMode.COURIER
+                changed.append("mode")
+                if s.partner_id:  # it was assigned before we knew how far it goes
+                    s.partner, s.assigned_at, s.status = None, None, ShipmentStatus.AWAITING_PARTNER
+                    changed += ["partner", "assigned_at", "status"]
+        if changed:
+            s.save(update_fields=changed + ["updated_at"])
+        return s
+    except Exception:  # noqa: BLE001 - location look-ups are a convenience, never a reason to fail an order
+        import logging
+        logging.getLogger(__name__).exception("prepare_shipment failed for %s", shipment_id)
+        return None
+
+
+def partner_km(partner, shipment):
+    """Straight-line km between the partner's base and the pickup point, or None if either is unknown."""
+    if None in (partner.base_lat, partner.base_lng, shipment.pickup_lat, shipment.pickup_lng):
+        return None
+    return haversine_km(float(partner.base_lat), float(partner.base_lng), float(shipment.pickup_lat), float(shipment.pickup_lng))
+
+
+def eligible_partners(shipment):
+    """[(partner, km)] on duty, approved and working near this pickup, nearest first. Empty for courier parcels."""
+    if shipment.mode == ShipmentMode.COURIER:
+        return []
+    from django.db.models import Count, Q
+    partners = (DeliveryPartner.objects.select_related("user")
+                .filter(user__is_active=True, is_available=True, approval="approved")
+                .annotate(active_count=Count("shipments", filter=Q(shipments__status__in=ACTIVE_STATUSES))))
+    out = []
+    for p in partners:
+        km = partner_km(p, shipment)
+        if shipment.pickup_lat is None:      # we cannot tell where the pickup is: show everyone rather than hide all riders
+            out.append((p, None))
+        elif km is not None and km <= p.radius_km:
+            out.append((p, km))
+    out.sort(key=lambda pair: (pair[1] is None, pair[1] or 0))
+    return out
+
+
+def _clean_courier(courier_name, tracking_number, tracking_url, expected_delivery):
+    name, number, url = str(courier_name or "").strip(), str(tracking_number or "").strip(), str(tracking_url or "").strip()
+    if not (2 <= len(name) <= 60):
+        raise BusinessError("Enter the courier company's name.")
+    if not (4 <= len(number) <= 60):
+        raise BusinessError("Enter the courier's tracking number.")
+    if url and not (url.lower().startswith(("http://", "https://")) and len(url) <= 300):
+        raise BusinessError("The tracking link must start with http:// or https://.")
+    expected = None
+    if expected_delivery:
+        try:
+            from datetime import date
+            expected = date.fromisoformat(str(expected_delivery))
+        except ValueError:
+            raise BusinessError("Enter the expected delivery date as YYYY-MM-DD.")
+        if expected < timezone.localdate() or expected > timezone.localdate() + timedelta(days=60):
+            raise BusinessError("The expected delivery date must be within the next 60 days.")
+    return name, number, url, expected
+
+
+@transaction.atomic
+def ship_via_courier(shipment_id, *, seller=None, courier_name="", tracking_number="", tracking_url="", expected_delivery=None):
+    """Hand a parcel to a courier (any distance). Frees any local rider and tells the customer how to track it."""
+    qs = Shipment.objects.select_for_update().select_related("order", "order__user")
+    if seller is not None:
+        qs = qs.filter(seller=seller)
+    s = qs.filter(pk=shipment_id).first()
+    if s is None:
+        raise BusinessError("Shipment not found.")
+    if s.status not in (ShipmentStatus.AWAITING_PARTNER, ShipmentStatus.ASSIGNED):
+        raise BusinessError("This parcel has already left, so it can't be switched to a courier.")
+    if not _live_items(s):
+        raise BusinessError("Every item in this shipment was cancelled.")
+    s.courier_name, s.tracking_number, s.tracking_url, s.expected_delivery = _clean_courier(courier_name, tracking_number, tracking_url, expected_delivery)
+    s.mode, s.status, s.partner, s.assigned_at, s.courier_shipped_at = ShipmentMode.COURIER, ShipmentStatus.IN_TRANSIT, None, None, timezone.now()
+    s.save()
+    notify_safely(s.order.user, "order", "Your order is on its way by courier",
+                  f"{s.courier_name}, tracking number {s.tracking_number}. Order {s.order.code}.", "/orders")
+    return s
+
+
+@transaction.atomic
+def courier_mark_delivered(shipment_id, *, seller=None, by_admin=False):
+    """The courier delivered it (confirmed by the seller or an admin). No OTP and no rider fee on this path."""
+    qs = Shipment.objects.select_for_update().select_related("order", "order__user")
+    if seller is not None:
+        qs = qs.filter(seller=seller)
+    s = qs.filter(pk=shipment_id).first()
+    if s is None:
+        raise BusinessError("Shipment not found.")
+    if s.status != ShipmentStatus.IN_TRANSIT:
+        raise BusinessError("Only a parcel that is in transit with a courier can be marked delivered.")
+    order = Order.objects.select_for_update().get(pk=s.order_id)
+    move_items(order, _live_items(s), "delivered")
+    s.status, s.delivered_at, s.partner_fee = ShipmentStatus.DELIVERED, timezone.now(), 0
+    s.save(update_fields=["status", "delivered_at", "partner_fee", "updated_at"])
+    notify_safely(order.user, "order", "Your order was delivered", f"Order {order.code} has been delivered.", "/orders")
+    if by_admin and s.seller_id:
+        SellerNotification.objects.create(seller_id=s.seller_id, order=order, title="Delivered", message=f"Order {order.code} was marked delivered by SmartCart.")
+    return s

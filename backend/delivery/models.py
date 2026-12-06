@@ -30,6 +30,12 @@ class DeliveryPartner(models.Model):
     approval_note = models.CharField(max_length=300, blank=True)
     # Admin-created accounts get a temporary password the partner must replace before working.
     must_change_password = models.BooleanField(default=False)
+    # Where the partner works from. Sellers only see partners whose area covers the pickup point,
+    # so a Hyderabad rider is never asked to collect a parcel from another state.
+    base_lat = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    base_lng = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    base_label = models.CharField(max_length=120, blank=True)
+    radius_km = models.PositiveSmallIntegerField(default=25)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -39,10 +45,16 @@ class DeliveryPartner(models.Model):
         return f"{self.user.name} ({self.vehicle_type})"
 
 
+class ShipmentMode(models.TextChoices):
+    LOCAL = "local", "Local rider"      # pickup and drop are close enough for one of our delivery partners
+    COURIER = "courier", "Courier"      # too far (another city/state): the seller hands it to a courier
+
+
 class ShipmentStatus(models.TextChoices):
     AWAITING_PARTNER = "awaiting_partner", "Awaiting partner"
     ASSIGNED = "assigned", "Assigned"
     OUT_FOR_DELIVERY = "out_for_delivery", "Out for delivery"
+    IN_TRANSIT = "in_transit", "Shipped by courier"
     DELIVERED = "delivered", "Delivered"
     CANCELLED = "cancelled", "Cancelled"
 
@@ -51,6 +63,7 @@ ACTIVE_STATUSES = (
     ShipmentStatus.AWAITING_PARTNER,
     ShipmentStatus.ASSIGNED,
     ShipmentStatus.OUT_FOR_DELIVERY,
+    ShipmentStatus.IN_TRANSIT,
 )
 
 
@@ -79,6 +92,17 @@ class Shipment(models.Model):
 
     # Snapshots, so later profile/address edits never move a parcel that is already on the road.
     pickup_address = models.CharField(max_length=300, blank=True)
+    # local = one of our riders does pickup + delivery; courier = seller ships it with a courier (any distance).
+    mode = models.CharField(max_length=10, choices=ShipmentMode.choices, default=ShipmentMode.LOCAL, db_index=True)
+    distance_km = models.DecimalField(max_digits=7, decimal_places=1, null=True, blank=True)  # pickup to drop, straight line
+    pickup_source = models.CharField(max_length=10, blank=True)  # "" = seller's pin, "geocoded" = found from the address
+    dest_source = models.CharField(max_length=10, blank=True)    # "" = customer's pin, "geocoded" = found from the address
+    geo_tried_at = models.DateTimeField(null=True, blank=True)
+    courier_name = models.CharField(max_length=60, blank=True)
+    tracking_number = models.CharField(max_length=60, blank=True)
+    tracking_url = models.URLField(max_length=300, blank=True)
+    expected_delivery = models.DateField(null=True, blank=True)
+    courier_shipped_at = models.DateTimeField(null=True, blank=True)
     pickup_lat = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     pickup_lng = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     dest_address = models.CharField(max_length=500, blank=True)

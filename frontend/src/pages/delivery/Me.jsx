@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
+import AreaCard from "../../components/AreaCard.jsx";
 import Avatar from "../../components/Avatar.jsx";
 import DeleteAccountPanel from "../../components/DeleteAccountPanel.jsx";
 import PasswordInput from "../../components/PasswordInput.jsx";
@@ -62,6 +63,8 @@ export default function RiderProfile() {
         <label className="rd-label">Vehicle number<input className="rd-input" maxLength={20} value={det.vehicle_number} onChange={(e) => setDet({ ...det, vehicle_number: e.target.value })} /></label>
         <button className="rd-btn soft" disabled={busy === "det"}>Save details</button>
       </form>
+
+      <AreaCard me={me} onSaved={reloadMe} />
 
       <form className="rd-card" onSubmit={(e) => { e.preventDefault(); run("pw", async () => { await authApi.changePassword({ current_password: pw.current, new_password: pw.next }); setPw({ current: "", next: "" }); }, "Password changed. Remembered phones were signed out."); }}>
         <h3>Change password</h3>

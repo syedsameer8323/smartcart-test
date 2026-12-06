@@ -47,6 +47,7 @@ export const adminApi = {
   deliveryShipments: (params) => api.get("/admin/delivery/shipments/", { params }),
   assignShipment: (id, partner_id) => api.post(`/admin/delivery/shipments/${id}/assign/`, { partner_id }),
   resetShipmentOtp: (id) => api.post(`/admin/delivery/shipments/${id}/reset-otp/`),
+  courierDelivered: (id) => api.post(`/admin/delivery/shipments/${id}/courier-delivered/`),
   deliveryLive: () => api.get("/admin/delivery/live/"),
   // finance and reports
   finance: (params) => api.get("/admin/finance/", { params }),

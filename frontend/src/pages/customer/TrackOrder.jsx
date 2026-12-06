@@ -35,7 +35,18 @@ function ShipmentTracker({ shipment, now }) {
   return (
     <div className="track-grid">
       <div className="track-card">
-        {markers.length ? (
+        {s.mode === "courier" ? (
+          <div className="courier-card">
+            <h3>🚚 Shipped by courier</h3>
+            {s.courier ? (
+              <>
+                <span><b>{s.courier.name}</b> · Tracking number <b>{s.courier.tracking_number}</b></span>
+                {s.courier.expected_delivery && <span className="muted">Expected by {new Date(`${s.courier.expected_delivery}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</span>}
+                {s.courier.tracking_url && <a className="btn btn-outline btn-sm" href={s.courier.tracking_url} target="_blank" rel="noreferrer">Track with {s.courier.name}</a>}
+              </>
+            ) : <span className="muted">The seller is arranging a courier because the delivery address is far from the shop. You'll see the tracking number here once it's handed over.</span>}
+          </div>
+        ) : markers.length ? (
           <MapView markers={markers} trail={trail} height={380} fitKey={`${s.id}-${s.status}`} />
         ) : (
           <div className="track-banner">
@@ -56,7 +67,8 @@ function ShipmentTracker({ shipment, now }) {
           <StatusBadge status={s.status} />
         </div>
 
-        {s.status === "awaiting_partner" && <p className="muted">Your parcel is packed. We're finding a delivery partner for it.</p>}
+        {s.status === "awaiting_partner" && s.mode !== "courier" && <p className="muted">Your parcel is packed. We're finding a delivery partner for it.</p>}
+        {s.status === "in_transit" && <p className="muted">Your parcel is with the courier. Use the tracking number above to follow it.</p>}
         {s.status === "assigned" && <p className="muted">{s.partner?.name || "A partner"} has been assigned and will set out soon. Live tracking starts when they do.</p>}
         {s.status === "delivered" && <p className="good">Delivered{s.delivered_at ? ` on ${new Date(s.delivered_at).toLocaleString("en-IN")}` : ""}. Enjoy!</p>}
 

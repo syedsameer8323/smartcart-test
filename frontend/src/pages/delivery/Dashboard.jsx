@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Link, useOutletContext } from "react-router-dom";
+import AreaCard from "../../components/AreaCard.jsx";
 import Spinner from "../../components/Spinner.jsx";
 import { deliveryApi } from "../../services/shop.js";
 const rs = (n) => `₹${Math.round(Number(n || 0)).toLocaleString("en-IN")}`;
@@ -22,7 +23,7 @@ function Job({ s, hero = false }) {
 }
 
 export default function RiderHome() {
-  const { me } = useOutletContext();
+  const { me, reloadMe } = useOutletContext();
   const list = useAsync(() => deliveryApi.shipments(), []);
   const stats = useAsync(() => deliveryApi.stats(), []);
 
@@ -47,6 +48,8 @@ export default function RiderHome() {
         <div className="rd-tile"><b>{t ? rs(t.earnings) : "–"}</b><small>Earned today</small></div>
         <div className="rd-tile"><b>{t ? rs(t.cash) : "–"}</b><small>Cash collected</small></div>
       </div>
+
+      {!me.area_set && <AreaCard me={me} onSaved={reloadMe} highlight />}
 
       {!me.is_available && <div className="rd-card"><b>You're off duty</b><small className="muted">Turn on duty (top right) so sellers can assign parcels to you.</small></div>}
 

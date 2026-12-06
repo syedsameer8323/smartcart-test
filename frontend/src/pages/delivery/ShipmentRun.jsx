@@ -200,7 +200,7 @@ export default function ShipmentRun() {
 
   const locked = s.otp_attempts >= 5;
   const toPickup = route?.stage === "to_pickup";
-  const fallbackNav = s.destination ? `https://www.google.com/maps/dir/?api=1&destination=${s.destination.lat},${s.destination.lng}&travelmode=driving` : null;
+  const fallbackNav = `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${s.destination ? `${s.destination.lat},${s.destination.lng}` : encodeURIComponent(s.destination_address || "")}`;
   const navUrl = route?.google_maps_url || fallbackNav;
 
   return (
@@ -217,6 +217,7 @@ export default function ShipmentRun() {
         <div className="rd-card">
           {!route && !routeMsg && <div className="rd-row"><span className="muted"><Spinner /> Finding the best route…</span></div>}
           {routeMsg && <small className="muted">{routeMsg}</small>}
+          {route?.message && <small className={route.provider === "none" ? "rd-err" : "muted"}>{route.message}</small>}
           {route && progress && (
             <>
               <div className="rd-eta"><b>{fmtTime(progress.seconds)}</b><span className="muted">{fmtDist(progress.meters)} · {toPickup ? "to the pickup point, then the customer" : "to the customer"}</span></div>

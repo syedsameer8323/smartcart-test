@@ -125,6 +125,8 @@ export const sellerApi = {
   savePickup: (payload) => api.patch("/seller/pickup/", payload),
   shipments: () => api.get("/seller/shipments/"),
   assignShipment: (id, partner_id) => api.post(`/seller/shipments/${id}/assign/`, { partner_id }),
+  shipViaCourier: (id, body) => api.post(`/seller/shipments/${id}/courier/`, body),
+  courierDelivered: (id) => api.post(`/seller/shipments/${id}/courier-delivered/`),
   stats: (params) => api.get("/seller/stats/", { params }),
   earnings: (params) => api.get("/seller/earnings/", { params }),
   earningItems: (params) => api.get("/seller/earnings/items/", { params }),
@@ -152,5 +154,6 @@ export const deliveryApi = {
   stats: () => api.get("/delivery/stats/"),
   history: (params) => api.get("/delivery/history/", { params }),
   updateMe: (body) => api.patch("/delivery/me/", body),
+  setArea: (body) => api.patch("/delivery/me/area/", body),
   apply: (body) => api.post("/delivery/apply/", body),
 };

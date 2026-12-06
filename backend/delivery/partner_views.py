@@ -2,6 +2,8 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from urllib.parse import quote
+
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
@@ -20,7 +22,7 @@ from shop.serializers import BusinessError
 from users.activity import record_activity
 from users.models import Role, User, UserActivity
 
-from . import routing
+from . import routing, services
 from .models import DeliveryPartner, PartnerApproval, Shipment, ShipmentStatus, VehicleType
 from .permissions import IsApprovedPartner
 from .serializers import shipment_core
@@ -68,7 +70,11 @@ class PartnerApplyView(APIView):
 
 
 class PartnerRouteView(APIView):
-    """GET /delivery/shipments/<id>/route/?lat=&lng= : directions from where the partner is to the pickup (if not collected yet) and the customer."""
+    """GET /delivery/shipments/<id>/route/?lat=&lng= : directions to the pickup (if not collected yet) and then the customer.
+
+    Never fails just because the order has no pinned location: we look the address up, and if even that fails we still
+    hand back a Google Maps link that searches by the address text.
+    """
 
     permission_classes = [IsApprovedPartner]
     throttle_classes = [ScopedRateThrottle]
@@ -78,21 +84,36 @@ class PartnerRouteView(APIView):
         s = get_object_or_404(Shipment.objects.select_related("order"), pk=pk, partner__user=request.user)
         if s.status not in (ShipmentStatus.ASSIGNED, ShipmentStatus.OUT_FOR_DELIVERY):
             raise BusinessError("Directions are only available for a delivery that is not finished.")
-        if s.dest_lat is None or s.dest_lng is None:
-            raise BusinessError("This order has no map location, so there is no route to show. Use the address.")
+        fresh = services.prepare_shipment(s.pk)  # fills in missing coordinates from the address when it can
+        s = fresh or s
         try:
             origin = (float(request.query_params["lat"]), float(request.query_params["lng"]))
             if not (-90 <= origin[0] <= 90 and -180 <= origin[1] <= 180):
                 raise ValueError
         except (KeyError, ValueError):
             origin = None
-        pickup = (float(s.pickup_lat), float(s.pickup_lng)) if s.pickup_lat is not None and s.pickup_lng is not None else None
-        dest = (float(s.dest_lat), float(s.dest_lng))
-        needs_pickup = s.status == ShipmentStatus.ASSIGNED and pickup is not None
         last_seen = (float(s.last_lat), float(s.last_lng)) if s.last_lat is not None and s.last_lng is not None else None
-        start = origin or last_seen or pickup or dest
-        points, labels = [start], []
+        pickup = (float(s.pickup_lat), float(s.pickup_lng)) if s.pickup_lat is not None and s.pickup_lng is not None else None
+        dest = (float(s.dest_lat), float(s.dest_lng)) if s.dest_lat is not None and s.dest_lng is not None else None
+        needs_pickup = s.status == ShipmentStatus.ASSIGNED and (pickup is not None or bool(s.pickup_address))
+        start = origin or last_seen
+
+        def place(point, address):
+            return f"{point[0]},{point[1]}" if point else quote(address or "")
+
+        gmaps = "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + place(dest, s.dest_address)
+        if start:
+            gmaps += f"&origin={start[0]},{start[1]}"
         if needs_pickup:
+            gmaps += "&waypoints=" + place(pickup, s.pickup_address)
+        base = {"stage": "to_pickup" if needs_pickup else "to_customer", "google_maps_url": gmaps,
+                "destination": {"lat": dest[0], "lng": dest[1]} if dest else None,
+                "pickup": {"lat": pickup[0], "lng": pickup[1]} if pickup else None}
+        if dest is None:
+            return Response({**base, "provider": "none", "distance_m": None, "duration_s": None, "geometry": [], "steps": [], "legs": [],
+                             "approximate": True, "message": "This order has no pinned map location, so there is no route preview here. Open Google Maps: it will search by the delivery address."})
+        points, labels = [start or pickup or dest], []
+        if needs_pickup and pickup:
             points.append(pickup)
             labels.append("the pickup point")
         points.append(dest)
@@ -100,12 +121,9 @@ class PartnerRouteView(APIView):
         if len(points) == 2 and points[0] == points[1]:
             raise BusinessError("You are already at the destination.")
         out = routing.get_route(points, labels)
-        gmaps = "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" + f"{dest[0]},{dest[1]}"
-        gmaps += f"&origin={start[0]},{start[1]}"
-        if needs_pickup:
-            gmaps += f"&waypoints={pickup[0]},{pickup[1]}"
-        return Response({**out, "stage": "to_pickup" if needs_pickup else "to_customer", "google_maps_url": gmaps,
-                         "destination": {"lat": dest[0], "lng": dest[1]}, "pickup": {"lat": pickup[0], "lng": pickup[1]} if pickup else None})
+        approximate = s.dest_source == "geocoded"
+        return Response({**out, **base, "approximate": approximate,
+                         "message": "The customer's location was found from the address and may be slightly off. Confirm with the customer." if approximate else ""})
 
 
 def _range_start(key, now):

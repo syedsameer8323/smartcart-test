@@ -28,9 +28,9 @@ class Base(APITestCase):
             pickup_address="Shop, Madhapur", pickup_lat=PICKUP[0], pickup_lng=PICKUP[1],
         )
         self.partner_user = User.objects.create_user("rider@x.com", PASSWORD, name="Ravi", role=Role.DELIVERY)
-        self.partner = DeliveryPartner.objects.create(user=self.partner_user, phone="9876543210")
+        self.partner = DeliveryPartner.objects.create(user=self.partner_user, phone="9876543210", base_lat=PICKUP[0], base_lng=PICKUP[1])
         self.rider2 = User.objects.create_user("rider2@x.com", PASSWORD, name="Ravi Two", role=Role.DELIVERY)
-        self.partner2 = DeliveryPartner.objects.create(user=self.rider2, phone="9876543211")
+        self.partner2 = DeliveryPartner.objects.create(user=self.rider2, phone="9876543211", base_lat=PICKUP[0], base_lng=PICKUP[1])
         cat = Category.objects.create(name="Gadgets", slug="gadgets")
         self.product = Product.objects.create(seller=self.seller, category=cat, name="Phone", price=Decimal("100.00"), stock=10)
 

@@ -1,0 +1,25 @@
+﻿# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Frontend
+node_modules/
+dist/
+
+# Database backups
+database_backup/
+*.sql
+*.dump
+*.bak
+
+# Confidential files
+Notes/
+Internal URL.txt
+project_structure.txt
